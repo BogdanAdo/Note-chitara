@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ro"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#14181c">
+<title>Unde cânt</title>
+<style>
+:root{--bg:#14181c;--fg:#eef0f2;--mut:#98a2ad;--wood:#33251d;--fret:#a9aeb3;--str:#d8cfb8;--hit:#ffb21a;--alt:#6fc3df}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);max-width:520px;margin:auto}
+header{display:flex;align-items:center;gap:14px;padding:10px 0}
+#note{font-size:60px;font-weight:700;min-width:130px;line-height:1}
+#info{flex:1;color:var(--mut)}#where{color:var(--fg);font-size:18px;font-weight:600}
+nav{display:flex;gap:8px;padding:8px 0}
+button{flex:1;padding:12px 6px;border:1px solid #46505a;border-radius:8px;background:#222930;color:var(--fg);font:inherit}
+#go{background:var(--hit);color:#211500;border:0;font-weight:700}
+#msg{min-height:40px;color:var(--mut);margin:0 0 6px}
+#board{flex:1;overflow:auto;min-height:0}svg{width:100%;display:block}
+svg text{fill:var(--mut);font-size:12px;text-anchor:middle}
+.dot{cursor:pointer}
+</style></head><body>
+<header><div id="note">–</div><div id="info"><div id="where">Apasă Pornește</div><div id="hz"></div></div></header>
+<p id="msg">Cântă câte o singură notă. Pentru coarda corectă, fă întâi calibrarea.</p>
+<div id="board"></div>
+<nav><button id="go">Pornește</button><button id="calb">Calibrare</button><button id="rst">Șterge calibrarea</button></nav>
+<script>
+// --- DSP ---
+const OPEN = [64,59,55,50,45,40]; // corzile 1..6 (MIDI)
+const MAXFRET = 19;
+const midiToF = (m,a4) => a4*Math.pow(2,(m-69)/12);
+
+// Inaltimea notei: algoritmul YIN
+function yin(x, sr){
+  const W = x.length>>1, maxT = Math.min(W, Math.floor(sr/70)), minT = Math.floor(sr/1200);
+  const d = new Float32Array(maxT+1); d[0]=1; let sum=0;
+  for(let t=1;t<=maxT;t++){
+    let s=0; for(let i=0;i<W;i++){const v=x[i]-x[i+t]; s+=v*v;}
+    sum+=s; d[t]= sum ? s*t/sum : 1;
+  }
+  let T=-1;
+  for(let t=minT;t<maxT;t++) if(d[t]<0.15){ while(t+1<maxT && d[t+1]<d[t]) t++; T=t; break; }
+  if(T<0) return null;
+  const a=d[T-1],b=d[T],c=d[T+1], den=a-2*b+c;
+  return {f: sr/(T+(den?0.5*(a-c)/den:0)), clarity:1-b};
+}
+
+function fft(re,im){
+  const n=re.length;
+  for(let i=1,j=0;i<n;i++){
+    let b=n>>1; for(;j&b;b>>=1) j^=b; j^=b;
+    if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t;}
+  }
+  for(let L=2;L<=n;L<<=1){
+    const an=-2*Math.PI/L, wr=Math.cos(an), wi=Math.sin(an);
+    for(let i=0;i<n;i+=L){
+      let cr=1,ci=0;
+      for(let k=0;k<L/2;k++){
+        const p=i+k,q=p+L/2, vr=re[q]*cr-im[q]*ci, vi=re[q]*ci+im[q]*cr;
+        re[q]=re[p]-vr; im[q]=im[p]-vi; re[p]+=vr; im[p]+=vi;
+        const t=cr*wr-ci*wi; ci=cr*wi+ci*wr; cr=t;
+      }
+    }
+  }
+}
+
+// Inarmonicitatea B: armonica k suna la k*f0*sqrt(1+B*k*k)
+function inharmonicity(x, sr, f0){
+  const N=65536, re=new Float64Array(N), im=new Float64Array(N), L=Math.min(x.length,N);
+  for(let i=0;i<L;i++) re[i]=x[i]*(0.5-0.5*Math.cos(2*Math.PI*i/(L-1)));
+  fft(re,im);
+  const mag=new Float64Array(N/2); let top=0;
+  for(let i=0;i<N/2;i++){mag[i]=Math.hypot(re[i],im[i]); if(mag[i]>top) top=mag[i];}
+  const bin=sr/N; let B=0, base=f0, pts=[];
+  for(let k=1;k<=24;k++){
+    const fe=k*base*Math.sqrt(1+B*k*k);
+    if(fe>Math.min(6000,sr/2-100)) break;
+    const half=Math.min(0.25*f0, Math.max(3*bin, fe*0.008));
+    let m=Math.floor((fe-half)/bin); const hi=Math.ceil((fe+half)/bin); let best=m;
+    for(;m<=hi;m++) if(mag[m]>mag[best]) best=m;
+    if(mag[best]<top*0.008 || mag[best]<mag[best-1] || mag[best]<mag[best+1]) continue;
+    const a=Math.log(mag[best-1]+1e-12), b=Math.log(mag[best]), c=Math.log(mag[best+1]+1e-12);
+    const f=(best+0.5*(a-c)/(a-2*b+c))*bin;
+    pts.push({k, y:(f/k)*(f/k), w:Math.sqrt(mag[best])*k});
+    if(pts.length>=3){
+      let S=0,X=0,Y=0,XX=0,XY=0;
+      for(const p of pts){const q=p.k*p.k; S+=p.w;X+=p.w*q;Y+=p.w*p.y;XX+=p.w*q*q;XY+=p.w*q*p.y;}
+      const sl=(S*XY-X*Y)/(S*XX-X*X), ic=(Y-sl*X)/S;
+      if(ic>0){B=Math.min(0.001,Math.max(0,sl/ic)); base=Math.sqrt(ic);}
+    }
+  }
+  return (pts.length>=5 && B>5e-6) ? B : null;
+}
+
+function positions(midi){
+  const r=[];
+  OPEN.forEach((o,s)=>{const f=midi-o; if(f>=0&&f<=MAXFRET) r.push({s,f});});
+  return r;
+}
+
+// Scor mic = pozitie mai probabila
+function rank(midi, B, cal, hand){
+  return positions(midi).map(p=>{
+    let cost = hand==null ? p.f*0.12 : (p.f===0 ? 0.3 : Math.abs(p.f-hand)*0.25);
+    const c = cal[p.s];
+    if(B && c && c.length){
+      const v=[...c].sort((a,b)=>a-b), ref=v[v.length>>1];
+      const d=(Math.log2(B)-p.f/6-ref)/0.35;
+      cost += Math.min(d*d,12);
+    } else if(B && Object.keys(cal).length) cost+=2;
+    return {...p,cost};
+  }).sort((a,b)=>a.cost-b.cost);
+}
+const $=id=>document.getElementById(id);
+const NAMES=['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
+const name=m=>NAMES[m%12]+(Math.floor(m/12)-1);
+let cal={};try{cal=JSON.parse(localStorage.getItem('cal'))||{}}catch(e){}
+const save=()=>{try{localStorage.setItem('cal',JSON.stringify(cal))}catch(e){}};
+
+// --- grif: coarda 6 in stanga, pragul zero sus ---
+const X=s=>55+(5-s)*52, Y=f=>f===0?31:44+(f-1)*52+26;
+function draw(list=[]){
+  let h=`<svg viewBox="0 0 340 ${44+MAXFRET*52+10}" role="img" aria-label="Griful chitarei"><rect x="38" y="44" width="294" height="${MAXFRET*52}" fill="var(--wood)"/>`;
+  for(let f=0;f<=MAXFRET;f++){
+    h+=`<rect x="38" y="${44+f*52-(f?1:4)}" width="294" height="${f?2:7}" fill="var(--fret)"/>`;
+    if(f) h+=`<text x="17" y="${Y(f)+4}">${f}</text>`;
+    if([3,5,7,9,15,17,19].includes(f)) h+=`<circle cx="185" cy="${Y(f)}" r="6" fill="#8d8175"/>`;
+    if(f===12) h+=`<circle cx="133" cy="${Y(f)}" r="6" fill="#8d8175"/><circle cx="237" cy="${Y(f)}" r="6" fill="#8d8175"/>`;
+  }
+  for(let s=0;s<6;s++){
+    const on=list.length&&list[0].s===s;
+    h+=`<line x1="${X(s)}" x2="${X(s)}" y1="36" y2="${44+MAXFRET*52}" stroke="${on?'var(--hit)':'var(--str)'}" stroke-width="${1+s*0.6}"/><text x="${X(s)}" y="12">${s+1} ${NAMES[OPEN[s]%12]}</text>`;
+  }
+  list.slice().reverse().forEach(p=>{
+    const main=p===list[0];
+    h+=`<g class="dot" data-s="${p.s}" data-f="${p.f}"><circle cx="${X(p.s)}" cy="${Y(p.f)}" r="${p.f?(main?19:14):13}" fill="${main?'var(--hit)':'var(--bg)'}" stroke="${main?'#fff':'var(--alt)'}" stroke-width="2"/><text x="${X(p.s)}" y="${Y(p.f)+4}" style="fill:${main?'#211500':'var(--alt)'};font-weight:700">${p.f}</text></g>`;
+  });
+  $('board').innerHTML=h+'</svg>';
+}
+function scrollTo_(f){
+  const b=$('board'),k=b.firstChild.clientWidth/340,y=Y(f)*k;
+  if(y<b.scrollTop+30||y>b.scrollTop+b.clientHeight-30) b.scrollTo({top:y-b.clientHeight/2,behavior:'smooth'});
+}
+const label=p=>`Coarda ${p.s+1}, ${p.f?'tasta '+p.f:'liberă'}`;
+
+// --- stare ---
+let ctx,an,buf,timer,hand=null,cur=null,onset=0,lastRms=0,cand=null,count=0,done=true,calStep=-1;
+const STEPS=[];for(let s=5;s>=0;s--)for(const f of [0,5,12])STEPS.push({s,f});
+const calText=()=>`Calibrare ${calStep+1}/${STEPS.length}: ${label(STEPS[calStep])}. Ciupește tare și lasă nota să sune.`;
+
+function show(list){
+  draw(list);scrollTo_(list[0].f);
+  $('where').textContent=label(list[0]);
+}
+$('board').addEventListener('click',e=>{
+  const g=e.target.closest('.dot');if(!g||!cur||calStep>=0)return;
+  const s=+g.dataset.s,f=+g.dataset.f;
+  cur.list.sort((a,b)=>(b.s===s)-(a.s===s));
+  hand=f||hand;show(cur.list);
+  if(cur.B){(cal[s]=cal[s]||[]).push(Math.log2(cur.B)-f/6);cal[s]=cal[s].slice(-9);save();$('msg').textContent='Corectat. Am reținut sunetul acestei corzi.';}
+});
+
+function tick(){
+  an.getFloatTimeDomainData(buf);
+  const sr=ctx.sampleRate,tail=buf.subarray(buf.length-4096),now=ctx.currentTime;
+  const rms=Math.sqrt(tail.reduce((a,v)=>a+v*v,0)/tail.length);
+  if(rms>0.012&&rms>lastRms*1.6&&now-onset>0.15){onset=now;done=false;cand=null;count=0;cur=null;}
+  lastRms=rms;
+  if(rms<0.006||done)return;
+  const age=now-onset;if(age<0.1)return;
+  const p=yin(tail,sr);if(!p||p.clarity<0.85)return;
+  const a4=440,mf=69+12*Math.log2(p.f/a4),m=Math.round(mf);
+  if(!positions(m).length)return;
+  if(m===cand)count++;else{cand=m;count=1;}
+  if(count<3)return;
+  const cents=Math.round((mf-m)*100);
+  $('note').textContent=NAMES[m%12];
+  $('hz').textContent=`${name(m)} · ${p.f.toFixed(1)} Hz · ${cents>0?'+':''}${cents} cenți`;
+  if(!cur||cur.m!==m){cur={m,list:rank(m,null,cal,hand),B:null};if(calStep<0)show(cur.list);}
+  if(age<0.5)return;
+  // dupa 0,5 s: analiza timbrului doar pe sunetul de dupa atac
+  const n=Math.min(buf.length,Math.floor((age-0.05)*sr));
+  const B=inharmonicity(buf.subarray(buf.length-n),sr,p.f);
+  done=true;cur.B=B;
+  if(calStep>=0){
+    const t=STEPS[calStep];
+    if(m!==OPEN[t.s]+t.f){$('msg').textContent=`Am auzit ${name(m)}, aștept ${name(OPEN[t.s]+t.f)}. ${calText()}`;return;}
+    if(!B){$('msg').textContent='Sunet neclar, mai încearcă. '+calText();return;}
+    if(t.f===0)cal[t.s]=[];
+    (cal[t.s]=cal[t.s]||[]).push(Math.log2(B)-t.f/6);save();
+    if(++calStep>=STEPS.length){stopCal('Calibrare gata. Poți cânta.');return;}
+    draw([STEPS[calStep]]);scrollTo_(STEPS[calStep].f);$('msg').textContent=calText();return;
+  }
+  cur.list=rank(m,B,cal,hand);show(cur.list);
+  const l=cur.list,sure=l.length===1||(B&&Object.keys(cal).length===6&&l[1].cost-l[0].cost>1.5);
+  if(sure&&l[0].f)hand=l[0].f;
+  $('msg').textContent=sure?'Poziție probabilă. Dacă e greșită, atinge alt cerc.':'Nesigur: atinge cercul unde ai cântat de fapt.';
+}
+
+async function start(){
+  if(timer)return true;
+  try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();ctx.resume();
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    an=ctx.createAnalyser();an.fftSize=32768;buf=new Float32Array(an.fftSize);
+    ctx.createMediaStreamSource(st).connect(an);
+    timer=setInterval(tick,40);$('go').textContent='Ascult…';$('where').textContent='Cântă o notă';
+    navigator.wakeLock?.request('screen').catch(()=>{});
+    return true;
+  }catch(e){$('msg').textContent='Nu am acces la microfon. Deschide aplicația de la o adresă https și permite microfonul.';return false;}
+}
+function stopCal(t){calStep=-1;$('calb').textContent='Calibrare';$('msg').textContent=t;draw();}
+$('go').onclick=start;
+$('calb').onclick=async()=>{
+  if(calStep>=0)return stopCal('Calibrare oprită.');
+  if(!await start())return;
+  calStep=0;done=true;$('calb').textContent='Oprește calibrarea';$('msg').textContent=calText();draw([STEPS[0]]);$('board').scrollTop=0;
+};
+$('rst').onclick=()=>{cal={};hand=null;save();$('msg').textContent='Calibrarea a fost ștearsă.';};
+draw();
+</script></body></html>
