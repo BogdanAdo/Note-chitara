@@ -205,7 +205,10 @@ async function start(){
     timer=setInterval(tick,40);$('go').textContent='Ascult…';$('where').textContent='Cântă o notă';
     navigator.wakeLock?.request('screen').catch(()=>{});
     return true;
-  }catch(e){$('msg').textContent='Nu am acces la microfon. Deschide aplicația de la o adresă https și permite microfonul.';return false;}
+  }catch(e){
+    const why={NotAllowedError:'Permisiunea este blocată. Permite microfonul pentru acest site și pentru browser, din setările telefonului.',NotFoundError:'Nu găsesc niciun microfon.',NotReadableError:'Microfonul e folosit de altă aplicație. Închide-o și reîncearcă.'}[e.name]||(navigator.mediaDevices?'Nu pot porni microfonul.':'Acest browser nu oferă acces la microfon. Deschide pagina în Chrome sau Safari.');
+    $('msg').textContent=why+' (eroare: '+e.name+': '+e.message+')';ctx?.close();return false;
+  }
 }
 function stopCal(t){calStep=-1;$('calb').textContent='Calibrare';$('msg').textContent=t;draw();}
 $('go').onclick=start;
