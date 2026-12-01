@@ -18,11 +18,32 @@ button{flex:1;padding:12px 6px;border:1px solid #46505a;border-radius:8px;backgr
 #board{flex:1;overflow:auto;min-height:0}svg{width:100%;display:block}
 svg text{fill:var(--mut);font-size:12px;text-anchor:middle}
 .dot{cursor:pointer}
+#listen,#learn{flex:1;min-height:0;display:flex;flex-direction:column}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:700}
+#learn button{padding:10px 4px}
+.row{display:flex;gap:6px;padding:4px 0;align-items:center}
+select{flex:1;min-width:0;padding:8px;border-radius:8px;background:#222930;color:var(--fg);border:1px solid #46505a;font:inherit}
+#lask{font-size:20px;font-weight:700;margin:6px 0 2px}#lfb{margin:0;color:var(--mut);min-height:38px;font-size:14px}#lscore{font-size:13px;color:var(--mut)}
+#lboard{flex:1;overflow:auto;min-height:150px;padding-top:4px}
+#lchips,#lans{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:6px 0}
+#lans{grid-template-columns:repeat(4,1fr)}#lmic{flex:none;margin:6px 0}
+[hidden]{display:none!important}
 </style></head><body>
+<div class="row"><button id="t1" aria-pressed="true">Ascultă</button><button id="t2" aria-pressed="false">Învață</button></div>
+<div id="listen">
 <header><div id="note">–</div><div id="info"><div id="where">Apasă Pornește</div><div id="hz"></div></div></header>
 <p id="msg">Cântă câte o singură notă. Pentru coarda corectă, fă întâi calibrarea.</p>
 <div id="board"></div>
 <nav><button id="go">Pornește</button><button id="calb">Calibrare</button><button id="rst">Șterge calibrarea</button></nav>
+</div>
+<div id="learn" hidden>
+<div class="row" id="lmodes"><button data-mode="map">Harta</button><button data-mode="find">Găsește nota</button><button data-mode="name">Ghicește nota</button></div>
+<div class="row"><select id="lstr" aria-label="Coarda"><option value="5">Coarda 6 · Mi</option><option value="4">Coarda 5 · La</option><option value="3">Coarda 4 · Re</option><option value="2">Coarda 3 · Sol</option><option value="1">Coarda 2 · Si</option><option value="0">Coarda 1 · Mi</option><option value="all">Toate corzile</option></select><select id="lfr" aria-label="Taste"><option value="3">Taste 0–3</option><option value="5" selected>Taste 0–5</option><option value="12">Taste 0–12</option></select><label><input type="checkbox" id="lsh"> ♯</label></div>
+<p id="lask"></p><p id="lfb" aria-live="polite"></p><div id="lscore"></div>
+<div id="lboard"></div>
+<div id="lchips"></div><div id="lans" hidden></div>
+<button id="lmic" hidden>Răspunde cu chitara</button>
+</div>
 <script>
 // --- DSP ---
 const OPEN = [64,59,55,50,45,40]; // corzile 1..6 (MIDI)
@@ -173,6 +194,7 @@ function tick(){
   if(m===cand)count++;else{cand=m;count=1;}
   if(count<3)return;
   const cents=Math.round((mf-m)*100);
+  if(L.active){done=true;L.heard(m);return;}
   $('note').textContent=NAMES[m%12];
   $('hz').textContent=`${name(m)} · ${p.f.toFixed(1)} Hz · ${cents>0?'+':''}${cents} cenți`;
   if(!cur||cur.m!==m){cur={m,list:rank(m,null,cal,hand),B:null};if(calStep<0)show(cur.list);}
@@ -221,4 +243,118 @@ $('calb').onclick=async()=>{
 $('rst').onclick=()=>{cal={};hand=null;save();$('msg').textContent='Calibrarea a fost ștearsă.';};
 draw();
 navigator.serviceWorker?.register('sw.js').catch(()=>{});
+
+// --- sectiunea Invata ---
+const L=(()=>{
+  let mode='map',q=null,locked=false,wait=null,ok=0,total=0,streak=0,filter=null,active=false;
+  let weak={};try{weak=JSON.parse(localStorage.getItem('weak'))||{}}catch(e){}
+  const NAT=[0,2,4,5,7,9,11];
+  const pc=(s,f)=>(OPEN[s]+f)%12;
+  const strings=()=>$('lstr').value==='all'?[5,4,3,2,1,0]:[+$('lstr').value];
+  const maxF=()=>+$('lfr').value;
+  const sharps=()=>$('lsh').checked;
+  const notes=()=>NAMES.map((_,i)=>i).filter(i=>sharps()||NAT.includes(i));
+  const pool=()=>strings().flatMap(s=>Array.from({length:maxF()+1},(_,f)=>({s,f,pc:pc(s,f)}))).filter(p=>notes().includes(p.pc));
+
+  function board(dots){
+    const n=maxF(),H=44+n*52+8;
+    let h=`<svg viewBox="0 0 340 ${H}" role="img" aria-label="Grif pentru exersat"><rect x="38" y="44" width="294" height="${n*52}" fill="var(--wood)"/>`;
+    for(let f=0;f<=n;f++){
+      h+=`<rect x="38" y="${44+f*52-(f?1:4)}" width="294" height="${f?2:7}" fill="var(--fret)"/>`;
+      if(f) h+=`<text x="17" y="${Y(f)+4}">${f}</text>`;
+      if([3,5,7,9].includes(f)) h+=`<circle cx="185" cy="${Y(f)}" r="6" fill="#8d8175"/>`;
+      if(f===12) h+=`<circle cx="133" cy="${Y(f)}" r="6" fill="#8d8175"/><circle cx="237" cy="${Y(f)}" r="6" fill="#8d8175"/>`;
+    }
+    for(let s=0;s<6;s++){
+      const off=!strings().includes(s);
+      h+=`<line x1="${X(s)}" x2="${X(s)}" y1="18" y2="${44+n*52}" stroke="var(--str)" stroke-width="${1+s*0.6}" opacity="${off?0.25:1}"/><text x="${X(s)}" y="12">${s+1} ${NAMES[OPEN[s]%12]}</text>`;
+    }
+    for(const d of dots){
+      h+=`<circle cx="${X(d.s)}" cy="${Y(d.f)}" r="${d.f?18:13}" fill="${d.color||'#eef0f2'}" stroke="#14181c" stroke-width="2"/><text x="${X(d.s)}" y="${Y(d.f)+4}" style="fill:#14181c;font-weight:700;font-size:${d.text.length>3?11:13}px">${d.text}</text>`;
+    }
+    if(mode==='find') for(const s of strings()) for(let f=0;f<=n;f++)
+      h+=`<rect class="cell" data-s="${s}" data-f="${f}" x="${X(s)-26}" y="${f?44+(f-1)*52:17}" width="52" height="${f?52:27}" fill="transparent"/>`;
+    $('lboard').innerHTML=h+'</svg>';
+  }
+  function reveal(f){
+    const b=$('lboard'),y=Y(f)*b.firstChild.clientWidth/340;
+    if(y<b.scrollTop+30||y>b.scrollTop+b.clientHeight-30) b.scrollTop=y-b.clientHeight/2;
+  }
+  const score=()=>$('lscore').textContent=mode==='map'?'':`Corecte: ${ok} din ${total} · La rând: ${streak}`;
+
+  function map(){
+    const dots=pool().filter(p=>filter===null||p.pc===filter).map(p=>({s:p.s,f:p.f,text:NAMES[p.pc],color:p.pc===filter?'var(--hit)':NAT.includes(p.pc)?'#eef0f2':'var(--alt)'}));
+    board(dots);
+  }
+  function next(){
+    clearTimeout(wait);locked=false;
+    const all=pool(),prev=q;
+    // pozitiile gresite apar mai des
+    const bag=all.flatMap(p=>Array(1+Math.min(4,weak[p.s+':'+p.f]||0)).fill(p));
+    do q=bag[Math.random()*bag.length|0]; while(prev&&q.pc===prev.pc&&q.s===prev.s&&new Set(all.map(p=>p.pc+':'+p.s)).size>1);
+    $('lfb').textContent='';
+    if(mode==='find'){$('lask').textContent=`Găsește ${NAMES[q.pc]} pe coarda ${q.s+1}`;board([]);$('lboard').scrollTop=0;}
+    else{$('lask').textContent='Ce notă este în cercul galben?';board([{s:q.s,f:q.f,text:'?',color:'var(--hit)'}]);reveal(q.f);}
+    score();
+  }
+  function result(good,dots,text){
+    locked=true;total++;
+    const k=q.s+':'+q.f;
+    if(good){ok++;streak++;weak[k]=Math.max(0,(weak[k]||0)-1);}else{streak=0;weak[k]=(weak[k]||0)+2;}
+    try{localStorage.setItem('weak',JSON.stringify(weak))}catch(e){}
+    board(dots);reveal(dots[dots.length-1].f);$('lfb').textContent=text;score();
+    wait=setTimeout(next,good?1100:2800);
+  }
+  const answers=()=>pool().filter(p=>p.s===q.s&&p.pc===q.pc);
+  const green=a=>a.map(p=>({s:p.s,f:p.f,text:NAMES[p.pc],color:'#6ee08a'}));
+  const where=a=>a.map(p=>p.f?'tasta '+p.f:'coarda liberă').join(' sau ');
+
+  $('lboard').addEventListener('click',e=>{
+    const c=e.target.closest('.cell');if(!c||mode!=='find'||locked)return;
+    const s=+c.dataset.s,f=+c.dataset.f,a=answers();
+    if(s===q.s&&pc(s,f)===q.pc) return result(true,green([{s,f,pc:q.pc}]),'Corect!');
+    result(false,[{s,f,text:NAMES[pc(s,f)],color:'#ff7a6b'},...green(a)],`Acolo este ${NAMES[pc(s,f)]}. ${NAMES[q.pc]} era la ${where(a)}.`);
+  });
+  $('lans').addEventListener('click',e=>{
+    const b=e.target.closest('button');if(!b||mode!=='name'||locked)return;
+    const good=+b.dataset.pc===q.pc;
+    result(good,green([q]),good?'Corect!':`Era ${NAMES[q.pc]}.`);
+  });
+  function setup(){
+    clearTimeout(wait);ok=total=streak=0;q=null;
+    document.querySelectorAll('#lmodes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+    $('lchips').hidden=mode!=='map';$('lans').hidden=mode!=='name';$('lmic').hidden=mode!=='find';
+    if(filter!==null&&!notes().includes(filter))filter=null;
+    $('lchips').innerHTML=[null,...notes()].map(i=>`<button data-pc="${i===null?'':i}" aria-pressed="${filter===i}">${i===null?'Toate':NAMES[i]}</button>`).join('');
+    $('lans').innerHTML=notes().map(i=>`<button data-pc="${i}">${NAMES[i]}</button>`).join('');
+    if(mode==='map'){
+      $('lask').textContent='Privește și reține';
+      $('lfb').textContent='De la Mi la Fa și de la Si la Do urci o tastă; între celelalte note naturale vecine, două. De la tasta 12 notele se repetă.';
+      map();score();$('lboard').scrollTop=0;
+    }else next();
+  }
+  $('lmodes').onclick=e=>{const b=e.target.closest('button');if(b){mode=b.dataset.mode;setup();}};
+  $('lchips').onclick=e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.pc===''?null:+b.dataset.pc;setup();};
+  for(const id of ['lstr','lfr','lsh']) $(id).onchange=setup;
+  $('lmic').onclick=async()=>{if(await start())$('lfb').textContent='Microfon pornit. Cântă nota cerută. Alege coarda corectă: aplicația verifică doar înălțimea notei.';else $('lfb').textContent=$('msg').textContent;};
+
+  function tab(learn){
+    active=learn;clearTimeout(wait);
+    if(learn&&calStep>=0)stopCal('Calibrare oprită.');
+    cur=null;done=true;
+    $('listen').hidden=learn;$('learn').hidden=!learn;
+    $('t1').setAttribute('aria-pressed',!learn);$('t2').setAttribute('aria-pressed',learn);
+    if(learn)setup();
+  }
+  $('t1').onclick=()=>tab(false);$('t2').onclick=()=>tab(true);
+  return{
+    get active(){return active},
+    heard(m){
+      if(mode!=='find'||locked||!q)return;
+      const a=answers(),hit=a.find(p=>OPEN[p.s]+p.f===m);
+      if(hit)result(true,green([hit]),'Corect!');
+      else $('lfb').textContent=`Am auzit ${name(m)}. Mai încearcă.`;
+    }
+  };
+})();
 </script></body></html>
