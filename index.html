@@ -3,6 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#14181c">
 <title>Unde cânt</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png">
 <style>
 :root{--bg:#14181c;--fg:#eef0f2;--mut:#98a2ad;--wood:#33251d;--fret:#a9aeb3;--str:#d8cfb8;--hit:#ffb21a;--alt:#6fc3df}
 *{box-sizing:border-box}html,body{margin:0;height:100%}
@@ -219,4 +220,5 @@ $('calb').onclick=async()=>{
 };
 $('rst').onclick=()=>{cal={};hand=null;save();$('msg').textContent='Calibrarea a fost ștearsă.';};
 draw();
+navigator.serviceWorker?.register('sw.js').catch(()=>{});
 </script></body></html>
