@@ -21,6 +21,8 @@ svg text{fill:var(--mut);font-size:12px;text-anchor:middle}
 #listen,#learn{flex:1;min-height:0;display:flex;flex-direction:column}
 button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:700}
 #learn button{padding:10px 4px}
+#learn #lstr button{padding:4px 0;line-height:1.2;min-width:0;min-height:46px}
+#learn #lstr #lall{flex:1.5;font-size:13px}
 .row{display:flex;gap:6px;padding:4px 0;align-items:center}
 select{flex:1;min-width:0;padding:8px;border-radius:8px;background:#222930;color:var(--fg);border:1px solid #46505a;font:inherit}
 #lask{font-size:20px;font-weight:700;margin:6px 0 2px}#lfb{margin:0;color:var(--mut);min-height:38px;font-size:14px}#lscore{font-size:13px;color:var(--mut)}
@@ -38,7 +40,8 @@ select{flex:1;min-width:0;padding:8px;border-radius:8px;background:#222930;color
 </div>
 <div id="learn" hidden>
 <div class="row" id="lmodes"><button data-mode="map">Harta</button><button data-mode="find">Găsește nota</button><button data-mode="name">Ghicește nota</button></div>
-<div class="row"><select id="lstr" aria-label="Coarda"><option value="5">Coarda 6 · Mi</option><option value="4">Coarda 5 · La</option><option value="3">Coarda 4 · Re</option><option value="2">Coarda 3 · Sol</option><option value="1">Coarda 2 · Si</option><option value="0">Coarda 1 · Mi</option><option value="all">Toate corzile</option></select><select id="lfr" aria-label="Taste"><option value="3">Taste 0–3</option><option value="5" selected>Taste 0–5</option><option value="12">Taste 0–12</option></select><label><input type="checkbox" id="lsh"> ♯</label></div>
+<div class="row" id="lstr" role="group" aria-label="Corzi"><button data-s="5" aria-label="Coarda 6, Mi">6<br><small>Mi</small></button><button data-s="4" aria-label="Coarda 5, La">5<br><small>La</small></button><button data-s="3" aria-label="Coarda 4, Re">4<br><small>Re</small></button><button data-s="2" aria-label="Coarda 3, Sol">3<br><small>Sol</small></button><button data-s="1" aria-label="Coarda 2, Si">2<br><small>Si</small></button><button data-s="0" aria-label="Coarda 1, Mi">1<br><small>Mi</small></button><button id="lall">Toate</button></div>
+<div class="row"><select id="lfr" aria-label="Taste"><option value="3">Taste 0–3</option><option value="5" selected>Taste 0–5</option><option value="12">Taste 0–12</option></select><label><input type="checkbox" id="lsh"> ♯</label></div>
 <p id="lask"></p><p id="lfb" aria-live="polite"></p><div id="lscore"></div>
 <div id="lboard"></div>
 <div id="lchips"></div><div id="lans" hidden></div>
@@ -250,7 +253,8 @@ const L=(()=>{
   let weak={};try{weak=JSON.parse(localStorage.getItem('weak'))||{}}catch(e){}
   const NAT=[0,2,4,5,7,9,11];
   const pc=(s,f)=>(OPEN[s]+f)%12;
-  const strings=()=>$('lstr').value==='all'?[5,4,3,2,1,0]:[+$('lstr').value];
+  let sel=[5];try{const v=JSON.parse(localStorage.getItem('strings'));if(Array.isArray(v)&&v.length)sel=v}catch(e){}
+  const strings=()=>sel;
   const maxF=()=>+$('lfr').value;
   const sharps=()=>$('lsh').checked;
   const notes=()=>NAMES.map((_,i)=>i).filter(i=>sharps()||NAT.includes(i));
@@ -323,6 +327,7 @@ const L=(()=>{
   function setup(){
     clearTimeout(wait);ok=total=streak=0;q=null;
     document.querySelectorAll('#lmodes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+    $('lstr').querySelectorAll('[data-s]').forEach(b=>b.setAttribute('aria-pressed',sel.includes(+b.dataset.s)));$('lall').setAttribute('aria-pressed',sel.length===6);
     $('lchips').hidden=mode!=='map';$('lans').hidden=mode!=='name';$('lmic').hidden=mode!=='find';
     if(filter!==null&&!notes().includes(filter))filter=null;
     $('lchips').innerHTML=[null,...notes()].map(i=>`<button data-pc="${i===null?'':i}" aria-pressed="${filter===i}">${i===null?'Toate':NAMES[i]}</button>`).join('');
@@ -335,7 +340,19 @@ const L=(()=>{
   }
   $('lmodes').onclick=e=>{const b=e.target.closest('button');if(b){mode=b.dataset.mode;setup();}};
   $('lchips').onclick=e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.pc===''?null:+b.dataset.pc;setup();};
-  for(const id of ['lstr','lfr','lsh']) $(id).onchange=setup;
+  for(const id of ['lfr','lsh']) $(id).onchange=setup;
+  $('lstr').onclick=e=>{
+    const b=e.target.closest('button');if(!b)return;
+    if(b.id==='lall')sel=[5,4,3,2,1,0];
+    else{
+      const s=+b.dataset.s;
+      if(!sel.includes(s))sel=[...sel,s];
+      else if(sel.length>1)sel=sel.filter(x=>x!==s);
+      else return; // ramane cel putin o coarda
+    }
+    try{localStorage.setItem('strings',JSON.stringify(sel))}catch(e){}
+    setup();
+  };
   $('lmic').onclick=async()=>{if(await start())$('lfb').textContent='Microfon pornit. Cântă nota cerută. Alege coarda corectă: aplicația verifică doar înălțimea notei.';else $('lfb').textContent=$('msg').textContent;};
 
   function tab(learn){
